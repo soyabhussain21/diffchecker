@@ -323,11 +323,11 @@ const PHRASES_HARD=['strike at dawn!','no mercy, no fear','the 47 ronin','blade 
 
 /* ======================= difficulty configs ========================== */
 const DIFFS={
-  easy:{maxHp:140,dmg:8,typoHp:0,speed:[20,32],base:5,gap:[2.4,3.4],cap:6,
+  easy:{maxHp:140,dmg:8,typoHp:0,speed:[20,32],base:5,gap:[1.1,1.8],cap:6,
     pickWord(){return pick(EASY);}},
-  intermediate:{maxHp:110,dmg:12,typoHp:0,speed:[32,46],base:6,gap:[1.9,2.8],cap:5,
+  intermediate:{maxHp:110,dmg:12,typoHp:0,speed:[32,46],base:6,gap:[0.95,1.6],cap:5,
     pickWord(){return Math.random()<0.16?pick(PHRASES_MED):pick(MED);}},
-  advanced:{maxHp:90,dmg:15,typoHp:2,speed:[42,58],base:6,gap:[1.8,2.6],cap:4,
+  advanced:{maxHp:90,dmg:15,typoHp:2,speed:[42,58],base:6,gap:[0.9,1.5],cap:4,
     pickWord(){return Math.random()<0.42?pick(PHRASES_HARD):pick(HARD);}}
 };
 
@@ -639,8 +639,16 @@ function drawEnemy(e){
     ctx.translate(Math.min(10,e.doomT*40),0);
   }
   ctx.rotate(rot);
-  ctx.globalAlpha=alpha;
-  ctx.scale(e.size,e.size);
+  const mat=(e.spawnT===undefined)?1:e.spawnT;     // materialize: fade in, rise, pop
+  if(mat<1){
+    ctx.globalAlpha=alpha*easeOutQuad(mat);
+    ctx.translate(0,(1-easeOutQuad(mat))*16);
+    const ms=0.75+0.25*easeOutBack(mat);
+    ctx.scale(e.size*ms,e.size*ms);
+  }else{
+    ctx.globalAlpha=alpha;
+    ctx.scale(e.size,e.size);
+  }
   ctx.lineCap='round';
   const body='hsl('+e.hue+' 32% 21%)';
   const acc='hsl('+e.hue+' 85% 62%)';
@@ -1072,13 +1080,18 @@ function computePose(dt){
 function updateEnemy(e,dt){
   e.flash=Math.max(0,e.flash-dt);
   e.pulse=Math.max(0,e.pulse-dt*4);
+  if(e.spawnT!==undefined)e.spawnT=Math.min(1,e.spawnT+dt/0.4);
   e.t+=dt;
   switch(e.state){
-    case 'walk':
-      e.x-=e.speed*dt;
+    case 'walk':{
+      if(e.spawnT===undefined||e.spawnT>=0.55)e.x-=e.speed*dt; // hold still while materializing
+      let ahead=-1e9;                              // no tailgating: queue behind the enemy in front
+      for(const o of enemies)if(o!==e&&o.x<e.x&&(o.state==='walk'||o.state==='windup'||o.state==='strike')&&o.x>ahead)ahead=o.x;
+      if(ahead>-1e8&&e.x<ahead+100)e.x=ahead+100;
       e.walk+=e.speed*dt*0.045;
       if(e.x<=player.homeX+90+e.size*10){e.state='windup';e.t=0;}
       break;
+    }
     case 'windup':
       if(e.t>=0.5){e.state='strike';e.t=0;e.hitDone=false;}
       break;
@@ -1112,7 +1125,7 @@ function spawnEnemy(sx){
   ctx.font=LABEL_FONT;
   const spMul=1+(G.wave-1)*0.05;
   enemies.push({
-    x:sx+rand(0,60),word:word,progress:0,
+    x:sx,word:word,progress:0,spawnT:0,
     speed:rand(G.cfg.speed[0],G.cfg.speed[1])*spMul,
     size:rand(0.92,1.12)+Math.min(0.25,word.length*0.012),
     walk:rand(0,6),state:'walk',t:0,doomT:0,flash:0,pulse:0,
@@ -1120,24 +1133,40 @@ function spawnEnemy(sx){
     hue:pick([280,335,10,205,155]),
     hitDone:false,dead:false
   });
+  const ne=enemies[enemies.length-1];
+  spawnBurst(ne.x,groundY-42,14,'hsl('+ne.hue+' 70% 60%)',150); // materialize poof
 }
 function updateSpawning(dt){
   if(G.toSpawn<=0)return;
   G.spawnTimer-=dt;
   if(G.spawnTimer>0)return;
   const alive=enemies.filter(e=>e.state!=='dying').length;
-  if(alive>=G.cfg.cap){G.spawnTimer=0.35;return;}        // per-mode on-screen cap
-  const sx=W+50;
-  if(enemies.some(e=>Math.abs(e.x-sx)<130)){G.spawnTimer=0.25;return;} // spacing
+  if(alive>=G.cfg.cap){G.spawnTimer=0.3;return;}         // per-mode on-screen cap
+  // materialize directly on screen: pick a clear spot on the right side of the arena
+  const minX=Math.max(player.homeX+260,W*0.4),maxX=W-70;
+  let sx=-1;
+  if(maxX-minX>60){
+    outer:
+    for(const pad of [120,95]){                          // relax spacing before giving up on-screen
+      for(let i=0;i<20;i++){
+        const cand=rand(minX,maxX);
+        if(enemies.every(e=>e.dead||e.state==='dying'||Math.abs(e.x-cand)>=pad)){sx=cand;break outer;}
+      }
+    }
+  }
+  if(sx<0){                                              // arena crowded: queue just off the right edge
+    sx=W+40;
+    for(const e of enemies)if(e.x+130>sx)sx=e.x+130;
+  }
   spawnEnemy(sx);
   G.toSpawn--;
   const shrink=Math.max(0.8,Math.pow(0.96,G.wave-1));
-  G.spawnTimer=rand(G.cfg.gap[0],G.cfg.gap[1])*shrink*(1+alive*0.3); // crowded screen -> slower spawns
+  G.spawnTimer=rand(G.cfg.gap[0],G.cfg.gap[1])*shrink*(1+alive*0.15); // gentle congestion damping
 }
 function startWave(){
   G.wave++;G.state='playing';
   G.toSpawn=G.cfg.base+Math.min(8,Math.floor((G.wave-1)*1.2));
-  G.spawnTimer=0.7;
+  G.spawnTimer=0.15;
   $('wavePanel').classList.add('hidden');
   updateHud();
 }
